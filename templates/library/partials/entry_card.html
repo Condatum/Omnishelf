@@ -5,7 +5,7 @@
         {% if entry.cover_src %}
             <img src="{{ entry.cover_src }}"
                  alt="{{ entry.custom_title }} cover artwork"
-                 loading="lazy"
+                 {% if eager_cover and eager_cover <= 4 %}fetchpriority="high"{% else %}loading="lazy"{% endif %}
                  decoding="async"
                  class="story-cover-img transition-transform duration-300 group-hover:scale-[1.02]">
         {% else %}

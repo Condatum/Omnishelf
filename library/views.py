@@ -4,6 +4,7 @@ import uuid
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.core.cache import cache
 from django.db.models import Avg, Count, Q
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -16,9 +17,20 @@ from django.views.generic import CreateView, DeleteView, ListView, UpdateView
 from .forms import FolderForm, LibraryEntryForm, TagForm, UsabilityFeedbackForm
 from .models import Folder, LibraryEntry, ReadingSnapshot, ReadingStatus, Tag, UsabilityMetric, UtilityRating
 
+LIBRARY_PAGE_SIZE = 24
+UX_COHORT_CACHE_KEY = 'omnishelf:ux_cohort_metrics:v1'
+UX_COHORT_CACHE_TTL = 60
+
+
+class _PaginatedEntryList(list):
+    """Evaluated entry slice that stays compatible with QuerySet.count() callers."""
+
+    def count(self) -> int:
+        return len(self)
+
 
 def _extract_filter_params(request) -> dict:
-    """Read active status, folder, tag, and Omni-Search query parameters."""
+    """Read active status, folder, tag, Omni-Search, and page query parameters."""
     source = request.GET if request.method == 'GET' else request.POST
     status = (source.get('status') or '').strip().upper()
     if status not in ReadingStatus.values:
@@ -27,79 +39,135 @@ def _extract_filter_params(request) -> dict:
     folder_param = (source.get('folder') or '').strip()
     tag_slug = (source.get('tag') or '').strip()
     query = (source.get('q') or '').strip()
+    try:
+        page = max(1, int(source.get('page') or 1))
+    except (TypeError, ValueError):
+        page = 1
+
     return {
         'active_status': status,
         'active_folder': folder_param,
         'active_tag': tag_slug,
         'active_query': query,
+        'page': page,
     }
 
 
-def _get_user_library_context(user, filters: dict | None = None) -> dict:
+def _get_user_library_context(
+    user,
+    filters: dict | None = None,
+    *,
+    include_entries: bool = True,
+    include_sidebar: bool = True,
+    include_stats: bool = True,
+) -> dict:
     """Build strictly user-scoped filtered entries, Omni-Search matches, sidebar data, and stats."""
     filters = filters or {}
     active_status = filters.get('active_status', '')
     active_folder = filters.get('active_folder', '')
     active_tag = filters.get('active_tag', '')
     active_query = (filters.get('active_query') or '').strip()
+    page = max(1, int(filters.get('page') or 1))
 
     base_qs = LibraryEntry.objects.filter(user=user)
-    entries = base_qs.select_related('folder').prefetch_related('tags')
+
+    if include_sidebar:
+        folders = list(
+            Folder.objects.filter(user=user).annotate(
+                entry_count=Count('entries', filter=Q(entries__user=user)),
+            )
+        )
+        tags = list(
+            Tag.objects.filter(user=user).annotate(
+                entry_count=Count('entries', filter=Q(entries__user=user), distinct=True),
+            )
+        )
+    else:
+        folders = []
+        tags = []
 
     active_folder_obj = None
     active_tag_obj = None
 
-    if active_status in ReadingStatus.values:
-        entries = entries.filter(status=active_status)
-
-    if active_folder == 'unfiled':
-        entries = entries.filter(folder__isnull=True)
-    elif active_folder:
+    if active_folder and active_folder != 'unfiled':
         try:
             folder_uuid = uuid.UUID(str(active_folder))
-            active_folder_obj = Folder.objects.filter(user=user, pk=folder_uuid).first()
-            if active_folder_obj:
-                entries = entries.filter(folder=active_folder_obj)
+            if include_sidebar:
+                active_folder_obj = next((f for f in folders if f.pk == folder_uuid), None)
             else:
+                active_folder_obj = Folder.objects.filter(user=user, pk=folder_uuid).first()
+            if not active_folder_obj:
                 active_folder = ''
         except ValueError:
             active_folder = ''
 
     if active_tag:
-        active_tag_obj = Tag.objects.filter(user=user, slug=active_tag).first()
-        if active_tag_obj:
-            entries = entries.filter(tags=active_tag_obj)
+        if include_sidebar:
+            active_tag_obj = next((t for t in tags if t.slug == active_tag), None)
         else:
+            active_tag_obj = Tag.objects.filter(user=user, slug=active_tag).first()
+        if not active_tag_obj:
             active_tag = ''
 
-    if active_query:
-        for term in active_query.split():
-            entries = entries.filter(
-                Q(custom_title__icontains=term)
-                | Q(original_source_title__icontains=term)
-                | Q(tags__name__icontains=term)
-                | Q(source_domain__icontains=term)
-                | Q(notes__icontains=term)
-            )
+    if include_stats:
+        stats = base_qs.aggregate(
+            total_count=Count('id'),
+            active_count=Count('id', filter=Q(status=ReadingStatus.ACTIVE)),
+            binge_ready_count=Count('id', filter=Q(status=ReadingStatus.BINGE_READY)),
+            on_hold_count=Count('id', filter=Q(status=ReadingStatus.ON_HOLD)),
+            hiatus_count=Count('id', filter=Q(status=ReadingStatus.HIATUS)),
+            completed_count=Count('id', filter=Q(status=ReadingStatus.COMPLETED)),
+            unfiled_count=Count('id', filter=Q(folder__isnull=True)),
+        )
+    else:
+        stats = {
+            'total_count': 0,
+            'active_count': 0,
+            'binge_ready_count': 0,
+            'on_hold_count': 0,
+            'hiatus_count': 0,
+            'completed_count': 0,
+            'unfiled_count': 0,
+        }
 
-    entries = entries.distinct()
+    entries = _PaginatedEntryList()
+    has_previous = False
+    has_next = False
+    if include_entries:
+        entries_qs = base_qs.select_related('folder').prefetch_related('tags')
+        needs_distinct = False
 
-    stats = base_qs.aggregate(
-        total_count=Count('id'),
-        active_count=Count('id', filter=Q(status=ReadingStatus.ACTIVE)),
-        binge_ready_count=Count('id', filter=Q(status=ReadingStatus.BINGE_READY)),
-        on_hold_count=Count('id', filter=Q(status=ReadingStatus.ON_HOLD)),
-        hiatus_count=Count('id', filter=Q(status=ReadingStatus.HIATUS)),
-        completed_count=Count('id', filter=Q(status=ReadingStatus.COMPLETED)),
-        unfiled_count=Count('id', filter=Q(folder__isnull=True)),
-    )
+        if active_status in ReadingStatus.values:
+            entries_qs = entries_qs.filter(status=active_status)
 
-    folders = Folder.objects.filter(user=user).annotate(
-        entry_count=Count('entries', filter=Q(entries__user=user), distinct=True),
-    )
-    tags = Tag.objects.filter(user=user).annotate(
-        entry_count=Count('entries', filter=Q(entries__user=user), distinct=True),
-    )
+        if active_folder == 'unfiled':
+            entries_qs = entries_qs.filter(folder__isnull=True)
+        elif active_folder_obj:
+            entries_qs = entries_qs.filter(folder=active_folder_obj)
+
+        if active_tag_obj:
+            entries_qs = entries_qs.filter(tags=active_tag_obj)
+            needs_distinct = True
+
+        if active_query:
+            needs_distinct = True
+            for term in active_query.split():
+                entries_qs = entries_qs.filter(
+                    Q(custom_title__icontains=term)
+                    | Q(original_source_title__icontains=term)
+                    | Q(tags__name__icontains=term)
+                    | Q(source_domain__icontains=term)
+                    | Q(notes__icontains=term)
+                )
+
+        if needs_distinct:
+            entries_qs = entries_qs.distinct()
+
+        offset = (page - 1) * LIBRARY_PAGE_SIZE
+        page_entries = list(entries_qs[offset : offset + LIBRARY_PAGE_SIZE + 1])
+        has_next = len(page_entries) > LIBRARY_PAGE_SIZE
+        entries = _PaginatedEntryList(page_entries[:LIBRARY_PAGE_SIZE])
+        has_previous = page > 1
 
     status_tabs = [
         {'value': '', 'label': 'All', 'count': stats['total_count']},
@@ -126,6 +194,11 @@ def _get_user_library_context(user, filters: dict | None = None) -> dict:
         'active_tag_obj': active_tag_obj,
         'active_query': active_query,
         'has_active_filters': has_active_filters,
+        'current_page': page,
+        'has_previous': has_previous,
+        'has_next': has_next,
+        'previous_page': page - 1 if has_previous else None,
+        'next_page': page + 1 if has_next else None,
     }
 
 
@@ -192,7 +265,15 @@ class GrandLibraryView(LoginRequiredMixin, ListView):
 
     def get_queryset(self):
         self._filters = _extract_filter_params(self.request)
-        self._library_context = _get_user_library_context(self.request.user, filters=self._filters)
+        is_partial_htmx = bool(self.request.htmx and not self.request.htmx.boosted)
+        self._page_only = bool(is_partial_htmx and self.request.GET.get('page_only') == '1')
+        self._library_context = _get_user_library_context(
+            self.request.user,
+            filters=self._filters,
+            include_entries=True,
+            include_sidebar=not self._page_only,
+            include_stats=not self._page_only,
+        )
         return self._library_context['entries']
 
     def get_context_data(self, **kwargs):
@@ -201,7 +282,9 @@ class GrandLibraryView(LoginRequiredMixin, ListView):
         return context
 
     def render_to_response(self, context, **response_kwargs):
-        if self.request.htmx:
+        if self.request.htmx and not self.request.htmx.boosted:
+            if self._page_only:
+                return render(self.request, 'library/partials/entry_grid.html', context)
             return _render_htmx_filter_fragments(self.request, context)
         return super().render_to_response(context, **response_kwargs)
 
@@ -211,7 +294,7 @@ def omni_search_view(request):
     """Real-time HTMX Omni-Search endpoint combining query text with Folder/Tag/Status filters."""
     filters = _extract_filter_params(request)
     context = _get_user_library_context(request.user, filters=filters)
-    if request.htmx:
+    if request.htmx and not request.htmx.boosted:
         return _render_htmx_filter_fragments(request, context)
     return render(request, 'library/dashboard.html', context)
 
@@ -340,7 +423,12 @@ class LibraryEntryDeleteView(LoginRequiredMixin, DeleteView):
 
 def _render_sidebar_htmx_response(request, toast_message: str, level: str = 'success', refresh_grid: bool = False):
     """Return updated sidebar partial and optionally OOB-refresh the story grid."""
-    context = _get_user_library_context(request.user)
+    context = _get_user_library_context(
+        request.user,
+        include_entries=refresh_grid,
+        include_sidebar=True,
+        include_stats=True,
+    )
     sidebar_html = render_to_string('library/partials/taxonomy_sidebar.html', context, request=request)
     if refresh_grid:
         grid_html = render_to_string(
@@ -488,35 +576,49 @@ MANUAL_BASELINE_RESUME_SECONDS = 45.0
 
 def _compute_ux_metrics_summary(user) -> dict:
     """Compute anonymized study cohort aggregates alongside strictly user-scoped personal telemetry."""
-    rated_qs = UsabilityMetric.objects.exclude(utility_rating='')
-    rating_agg = rated_qs.aggregate(
-        total_ratings=Count('id'),
-        high_count=Count('id', filter=Q(utility_rating=UtilityRating.HIGH)),
-        moderate_count=Count('id', filter=Q(utility_rating=UtilityRating.MODERATE)),
-        low_count=Count('id', filter=Q(utility_rating=UtilityRating.LOW)),
-        participant_count=Count('user', distinct=True),
-    )
-    total_ratings = rating_agg['total_ratings'] or 0
-    high_count = rating_agg['high_count'] or 0
-    moderate_count = rating_agg['moderate_count'] or 0
-    low_count = rating_agg['low_count'] or 0
-    high_utility_pct = round((high_count / total_ratings) * 100, 1) if total_ratings else 0.0
-    moderate_pct = round((moderate_count / total_ratings) * 100, 1) if total_ratings else 0.0
-    low_pct = round((low_count / total_ratings) * 100, 1) if total_ratings else 0.0
+    cohort_data = cache.get(UX_COHORT_CACHE_KEY)
+    if cohort_data is None:
+        cohort_agg = UsabilityMetric.objects.aggregate(
+            total_ratings=Count('id', filter=~Q(utility_rating='')),
+            high_count=Count('id', filter=Q(utility_rating=UtilityRating.HIGH)),
+            moderate_count=Count('id', filter=Q(utility_rating=UtilityRating.MODERATE)),
+            low_count=Count('id', filter=Q(utility_rating=UtilityRating.LOW)),
+            participant_count=Count('user', filter=~Q(utility_rating=''), distinct=True),
+            avg_ms=Avg('session_start_to_resume_ms', filter=Q(session_start_to_resume_ms__isnull=False)),
+            session_count=Count('id', filter=Q(session_start_to_resume_ms__isnull=False)),
+        )
+        total_ratings = cohort_agg['total_ratings'] or 0
+        high_count = cohort_agg['high_count'] or 0
+        moderate_count = cohort_agg['moderate_count'] or 0
+        low_count = cohort_agg['low_count'] or 0
+        high_utility_pct = round((high_count / total_ratings) * 100, 1) if total_ratings else 0.0
+        moderate_pct = round((moderate_count / total_ratings) * 100, 1) if total_ratings else 0.0
+        low_pct = round((low_count / total_ratings) * 100, 1) if total_ratings else 0.0
 
-    latency_agg = UsabilityMetric.objects.filter(
-        session_start_to_resume_ms__isnull=False,
-    ).aggregate(
-        avg_ms=Avg('session_start_to_resume_ms'),
-        session_count=Count('id'),
-    )
-    avg_resume_ms = round(latency_agg['avg_ms']) if latency_agg['avg_ms'] is not None else None
-    avg_resume_seconds = round(avg_resume_ms / 1000.0, 2) if avg_resume_ms is not None else None
-    time_saved_seconds = (
-        round(max(0.0, MANUAL_BASELINE_RESUME_SECONDS - avg_resume_seconds), 2)
-        if avg_resume_seconds is not None
-        else None
-    )
+        avg_resume_ms = round(cohort_agg['avg_ms']) if cohort_agg['avg_ms'] is not None else None
+        avg_resume_seconds = round(avg_resume_ms / 1000.0, 2) if avg_resume_ms is not None else None
+        time_saved_seconds = (
+            round(max(0.0, MANUAL_BASELINE_RESUME_SECONDS - avg_resume_seconds), 2)
+            if avg_resume_seconds is not None
+            else None
+        )
+        cohort_data = {
+            'cohort_total_ratings': total_ratings,
+            'cohort_high_count': high_count,
+            'cohort_moderate_count': moderate_count,
+            'cohort_low_count': low_count,
+            'cohort_high_utility_pct': high_utility_pct,
+            'cohort_moderate_pct': moderate_pct,
+            'cohort_low_pct': low_pct,
+            'cohort_meets_target': total_ratings > 0 and high_utility_pct >= 60.0,
+            'cohort_participant_count': cohort_agg['participant_count'] or 0,
+            'cohort_avg_resume_ms': avg_resume_ms,
+            'cohort_avg_resume_seconds': avg_resume_seconds,
+            'cohort_session_count': cohort_agg['session_count'] or 0,
+            'cohort_time_saved_seconds': time_saved_seconds,
+            'manual_baseline_seconds': MANUAL_BASELINE_RESUME_SECONDS,
+        }
+        cache.set(UX_COHORT_CACHE_KEY, cohort_data, UX_COHORT_CACHE_TTL)
 
     # Strictly user-scoped personal telemetry records (never leaks another user's notes or entries)
     personal_qs = UsabilityMetric.objects.filter(user=user).select_related('entry')
@@ -531,21 +633,8 @@ def _compute_ux_metrics_summary(user) -> dict:
     )
 
     return {
-        'cohort_total_ratings': total_ratings,
-        'cohort_high_count': high_count,
-        'cohort_moderate_count': moderate_count,
-        'cohort_low_count': low_count,
-        'cohort_high_utility_pct': high_utility_pct,
-        'cohort_moderate_pct': moderate_pct,
-        'cohort_low_pct': low_pct,
-        'cohort_meets_target': total_ratings > 0 and high_utility_pct >= 60.0,
-        'cohort_participant_count': rating_agg['participant_count'] or 0,
-        'cohort_avg_resume_ms': avg_resume_ms,
-        'cohort_avg_resume_seconds': avg_resume_seconds,
-        'cohort_session_count': latency_agg['session_count'] or 0,
-        'cohort_time_saved_seconds': time_saved_seconds,
-        'manual_baseline_seconds': MANUAL_BASELINE_RESUME_SECONDS,
-        'personal_metrics': personal_qs[:20],
+        **cohort_data,
+        'personal_metrics': list(personal_qs[:20]),
         'personal_avg_seconds': personal_avg_seconds,
         'personal_session_count': personal_latency['count'] or 0,
     }
@@ -593,6 +682,7 @@ def track_resume_latency_view(request):
         entry=entry,
         session_start_to_resume_ms=elapsed_ms,
     )
+    cache.delete(UX_COHORT_CACHE_KEY)
     return JsonResponse({
         'id': str(metric.pk),
         'session_start_to_resume_ms': metric.session_start_to_resume_ms,
@@ -614,6 +704,7 @@ def usability_feedback_view(request):
                 except ValueError:
                     pass
             metric.save()
+            cache.delete(UX_COHORT_CACHE_KEY)
             if request.htmx:
                 if request.POST.get('from_metrics_page') == '1':
                     context = _compute_ux_metrics_summary(request.user)

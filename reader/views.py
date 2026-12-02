@@ -1,8 +1,10 @@
+from datetime import timedelta
 import json
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.db.models import Count
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
@@ -14,6 +16,9 @@ from library.models import LibraryEntry, ReadingSnapshot
 
 from .forms import FreezeSnapshotForm
 from .utils import increment_chapter_label
+
+MAX_RENDERED_SNAPSHOTS = 25
+LAST_READ_TOUCH_INTERVAL = timedelta(seconds=60)
 
 
 class ViewportReaderView(LoginRequiredMixin, DetailView):
@@ -27,26 +32,30 @@ class ViewportReaderView(LoginRequiredMixin, DetailView):
     def get_queryset(self):
         return (
             LibraryEntry.objects.filter(user=self.request.user)
-            .select_related('folder')
-            .prefetch_related('tags', 'snapshots')
+            .annotate(snapshot_count=Count('snapshots'))
         )
 
     def get_object(self, queryset=None):
         entry = super().get_object(queryset=queryset)
-        entry.last_read_at = timezone.now()
-        entry.save(update_fields=['last_read_at', 'updated_at'])
+        now = timezone.now()
+        if not entry.last_read_at or (now - entry.last_read_at) >= LAST_READ_TOUCH_INTERVAL:
+            LibraryEntry.objects.filter(pk=entry.pk).update(last_read_at=now, updated_at=now)
+            entry.last_read_at = now
         return entry
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context['snapshots'] = self.object.snapshots.all()
+        snapshots = list(self.object.snapshots.all()[:MAX_RENDERED_SNAPSHOTS])
+        context['snapshots'] = snapshots
+        context['snapshot_count'] = getattr(self.object, 'snapshot_count', len(snapshots))
         context['next_chapter_preview'] = increment_chapter_label(self.object.chapter_label)
         return context
 
 
 def _render_hud_snapshot_response(request, entry: LibraryEntry, confirmation_text: str) -> HttpResponse:
     """Return HUD confirmation badge plus OOB updates for badges, history drawer, and fallback link."""
-    snapshots = entry.snapshots.all()
+    snapshots = list(entry.snapshots.all()[:MAX_RENDERED_SNAPSHOTS])
+    snapshot_count = entry.snapshots.count() if len(snapshots) == MAX_RENDERED_SNAPSHOTS else len(snapshots)
     badge_html = render_to_string(
         'reader/partials/freeze_confirmation.html',
         {'confirmation_text': confirmation_text, 'entry': entry},
@@ -54,7 +63,7 @@ def _render_hud_snapshot_response(request, entry: LibraryEntry, confirmation_tex
     )
     hud_meta_html = render_to_string(
         'reader/partials/hud_oob_updates.html',
-        {'entry': entry, 'snapshots': snapshots},
+        {'entry': entry, 'snapshots': snapshots, 'snapshot_count': snapshot_count},
         request=request,
     )
     response = HttpResponse(badge_html + hud_meta_html)

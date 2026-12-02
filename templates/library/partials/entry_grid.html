@@ -34,10 +34,48 @@
         <div class="grand-library-grid" role="list" aria-label="Tracked stories">
             {% for entry in entries %}
                 <div role="listitem">
-                    {% include "library/partials/entry_card.html" with entry=entry %}
+                    {% include "library/partials/entry_card.html" with entry=entry eager_cover=forloop.counter|default:99 %}
                 </div>
             {% endfor %}
         </div>
+
+        {% if has_previous or has_next %}
+            <nav aria-label="Library pagination" class="mt-6 flex items-center justify-between rounded-2xl border border-shelf-border bg-shelf-surface/70 px-4 py-3 text-xs">
+                <div>
+                    {% if has_previous %}
+                        <a href="{% url 'library:dashboard' %}?page={{ previous_page }}{% if active_status %}&amp;status={{ active_status }}{% endif %}{% if active_folder %}&amp;folder={{ active_folder }}{% endif %}{% if active_tag %}&amp;tag={{ active_tag }}{% endif %}{% if active_query %}&amp;q={{ active_query|urlencode }}{% endif %}"
+                           hx-get="{% url 'library:dashboard' %}?page={{ previous_page }}&amp;page_only=1{% if active_status %}&amp;status={{ active_status }}{% endif %}{% if active_folder %}&amp;folder={{ active_folder }}{% endif %}{% if active_tag %}&amp;tag={{ active_tag }}{% endif %}{% if active_query %}&amp;q={{ active_query|urlencode }}{% endif %}"
+                           hx-target="#grand-library-grid-container"
+                           hx-swap="outerHTML show:window:top"
+                           hx-push-url="{% url 'library:dashboard' %}?page={{ previous_page }}{% if active_status %}&amp;status={{ active_status }}{% endif %}{% if active_folder %}&amp;folder={{ active_folder }}{% endif %}{% if active_tag %}&amp;tag={{ active_tag }}{% endif %}{% if active_query %}&amp;q={{ active_query|urlencode }}{% endif %}"
+                           class="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-shelf-border bg-shelf-elevated px-3.5 py-1.5 font-semibold text-slate-200 transition-colors hover:border-indigo-500/50 hover:text-white">
+                            &larr; Previous
+                        </a>
+                    {% else %}
+                        <span class="inline-flex min-h-9 items-center rounded-xl border border-shelf-border/50 px-3.5 py-1.5 font-medium text-slate-600">
+                            &larr; Previous
+                        </span>
+                    {% endif %}
+                </div>
+                <span class="font-medium text-slate-400">Page {{ current_page }}</span>
+                <div>
+                    {% if has_next %}
+                        <a href="{% url 'library:dashboard' %}?page={{ next_page }}{% if active_status %}&amp;status={{ active_status }}{% endif %}{% if active_folder %}&amp;folder={{ active_folder }}{% endif %}{% if active_tag %}&amp;tag={{ active_tag }}{% endif %}{% if active_query %}&amp;q={{ active_query|urlencode }}{% endif %}"
+                           hx-get="{% url 'library:dashboard' %}?page={{ next_page }}&amp;page_only=1{% if active_status %}&amp;status={{ active_status }}{% endif %}{% if active_folder %}&amp;folder={{ active_folder }}{% endif %}{% if active_tag %}&amp;tag={{ active_tag }}{% endif %}{% if active_query %}&amp;q={{ active_query|urlencode }}{% endif %}"
+                           hx-target="#grand-library-grid-container"
+                           hx-swap="outerHTML show:window:top"
+                           hx-push-url="{% url 'library:dashboard' %}?page={{ next_page }}{% if active_status %}&amp;status={{ active_status }}{% endif %}{% if active_folder %}&amp;folder={{ active_folder }}{% endif %}{% if active_tag %}&amp;tag={{ active_tag }}{% endif %}{% if active_query %}&amp;q={{ active_query|urlencode }}{% endif %}"
+                           class="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-shelf-border bg-shelf-elevated px-3.5 py-1.5 font-semibold text-slate-200 transition-colors hover:border-indigo-500/50 hover:text-white">
+                            Next &rarr;
+                        </a>
+                    {% else %}
+                        <span class="inline-flex min-h-9 items-center rounded-xl border border-shelf-border/50 px-3.5 py-1.5 font-medium text-slate-600">
+                            Next &rarr;
+                        </span>
+                    {% endif %}
+                </div>
+            </nav>
+        {% endif %}
     {% elif has_active_filters %}
         <div class="rounded-2xl border border-dashed border-shelf-border bg-shelf-surface/60 px-6 py-14 text-center">
             <h2 class="text-lg font-semibold text-white">No stories match these filters</h2>

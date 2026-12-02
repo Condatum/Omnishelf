@@ -90,6 +90,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
+    'django.middleware.gzip.GZipMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -127,7 +128,8 @@ if _database_url:
     DATABASES = {
         'default': dj_database_url.parse(
             _database_url,
-            conn_max_age=600,
+            conn_max_age=int(os.environ.get('DB_CONN_MAX_AGE', '60')),
+            conn_health_checks=True,
             ssl_require=True,
         )
     }
@@ -138,6 +140,20 @@ else:
             'NAME': BASE_DIR / 'db.sqlite3',
         }
     }
+
+# Signed-cookie sessions eliminate a database round-trip on every single request
+SESSION_ENGINE = 'django.contrib.sessions.backends.signed_cookies'
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = 'Lax'
+
+# Lightweight in-process cache for anonymized cohort aggregates
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'omnishelf-local-cache',
+        'TIMEOUT': 60,
+    }
+}
 
 
 # Password validation
@@ -182,6 +198,7 @@ LOGOUT_REDIRECT_URL = 'home'
 STATIC_URL = '/static/'
 STATICFILES_DIRS = [BASE_DIR / 'static']
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+WHITENOISE_MAX_AGE = 86400 if not DEBUG else 0
 
 STORAGES = {
     'default': {

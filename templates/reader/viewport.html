@@ -18,7 +18,7 @@
                  if (!this.iframeLoaded) {
                      this.showFallbackHint = true;
                  }
-             }, 4500);
+             }, 2500);
          },
          bumpChapter() {
              const cleaned = (this.chapterLabel || '').trim();
@@ -89,6 +89,7 @@
             <!-- Left: Return + Active Story Identity -->
             <div class="flex min-w-0 items-center gap-3">
                 <a href="{% url 'library:dashboard' %}"
+                   hx-boost="true"
                    class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl border border-shelf-border bg-shelf-elevated px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-indigo-500/50 hover:text-white">
                     <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
@@ -124,7 +125,7 @@
                     <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
                     </svg>
-                    <span>History (<span id="hud-history-count">{{ snapshots|length }}</span>)</span>
+                    <span>History (<span id="hud-history-count">{{ snapshot_count|default:snapshots|length }}</span>)</span>
                 </button>
 
                 <button type="button"

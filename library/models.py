@@ -113,6 +113,20 @@ class LibraryEntry(models.Model):
 
     class Meta:
         ordering = ['-last_read_at', 'custom_title']
+        indexes = [
+            models.Index(
+                fields=['user', '-last_read_at', 'custom_title'],
+                name='lib_entry_user_lastread_idx',
+            ),
+            models.Index(
+                fields=['user', 'status'],
+                name='lib_entry_user_status_idx',
+            ),
+            models.Index(
+                fields=['user', 'folder'],
+                name='lib_entry_user_folder_idx',
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         if self.current_uri:
@@ -179,6 +193,12 @@ class ReadingSnapshot(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+        indexes = [
+            models.Index(
+                fields=['entry', '-created_at'],
+                name='lib_snap_entry_created_idx',
+            ),
+        ]
 
     def __str__(self) -> str:
         return f'{self.entry.custom_title} @ {self.chapter_label or self.uri}'
@@ -219,6 +239,16 @@ class UsabilityMetric(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+        indexes = [
+            models.Index(
+                fields=['user', '-created_at'],
+                name='lib_ux_user_created_idx',
+            ),
+            models.Index(
+                fields=['utility_rating'],
+                name='lib_ux_rating_idx',
+            ),
+        ]
 
     def __str__(self) -> str:
         parts = [self.user.username]

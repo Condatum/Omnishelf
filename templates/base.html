@@ -1,3 +1,4 @@
+{% load static %}
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
@@ -7,97 +8,16 @@
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <title>{% block title %}OmniShelf — Unified Reading Progress Tracker{% endblock %}</title>
 
-    <!-- Tailwind CSS (Zero-build Play CDN for Django Templates) -->
-    <script src="https://cdn.tailwindcss.com" referrerpolicy="no-referrer"></script>
-    <script>
-        tailwind.config = {
-            darkMode: 'class',
-            theme: {
-                extend: {
-                    colors: {
-                        shelf: {
-                            bg: '#0b0f17',
-                            surface: '#131a26',
-                            elevated: '#1b2434',
-                            border: '#273247',
-                            accent: '#6366f1',
-                            accentHover: '#818cf8',
-                        }
-                    }
-                }
-            }
-        }
-    </script>
-
-    <!-- HTMX & Alpine.js (Version-pinned with Subresource Integrity) -->
-    <script src="https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js"
+    <!-- Pre-compiled Tailwind CSS & Self-Hosted HTMX / Alpine.js (served via WhiteNoise) -->
+    <link rel="stylesheet" href="{% static 'css/app.css' %}">
+    <script src="{% static 'js/htmx.min.js' %}"
             integrity="sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+"
             crossorigin="anonymous"
-            referrerpolicy="no-referrer"
             defer></script>
-    <script src="https://unpkg.com/alpinejs@3.14.8/dist/cdn.min.js"
+    <script src="{% static 'js/alpine.min.js' %}"
             integrity="sha384-X9kJyAubVxnP0hcA+AMMs21U445qsnqhnUF8EBlEpP3a42Kh/JwWjlv2ZcvGfphb"
             crossorigin="anonymous"
-            referrerpolicy="no-referrer"
             defer></script>
-
-    <style>
-        :root {
-            color-scheme: dark;
-            --color-scrollbar-track: #0b0f17;
-            --color-scrollbar-thumb: #334155;
-            scrollbar-color: var(--color-scrollbar-thumb) var(--color-scrollbar-track);
-            accent-color: #6366f1;
-        }
-        [x-cloak] { display: none !important; }
-
-        /* Modern Web Guidance: intrinsic responsive card grid & container queries */
-        .grand-library-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
-            gap: 1.25rem;
-        }
-        .story-card {
-            container: story-card / inline-size;
-        }
-        .story-cover-img {
-            display: block;
-            inline-size: 100%;
-            aspect-ratio: 3 / 4;
-            object-fit: cover;
-        }
-
-        /* Modern Web Guidance: accessible focus indicators with offset */
-        :where(a:any-link, button, input, select, textarea, summary):focus-visible {
-            outline: 2px solid #818cf8;
-            outline-offset: 2px;
-        }
-
-        /* Modern Web Guidance: minimum touch target sizing on coarse pointers */
-        @media (pointer: coarse) {
-            :where(button, a[role="button"], input[type="submit"], select) {
-                min-block-size: 2.75rem;
-            }
-        }
-
-        /* Modern Web Guidance: respect reduced motion preferences */
-        @media (prefers-reduced-motion: reduce) {
-            .story-cover-img {
-                transition: none;
-            }
-        }
-
-        /* Modern Web Guidance: prevent page scroll under native modal <dialog> */
-        dialog:modal {
-            overscroll-behavior: contain;
-        }
-        dialog::backdrop {
-            background: rgba(2, 6, 23, 0.78);
-            backdrop-filter: blur(4px);
-            overflow: hidden;
-            overscroll-behavior: contain;
-        }
-    </style>
     {% block extra_head %}{% endblock %}
 </head>
 <body class="min-h-screen bg-shelf-bg text-slate-100 antialiased selection:bg-indigo-500/30 selection:text-indigo-200 flex flex-col"
@@ -114,7 +34,7 @@
             x-data="{ mobileMenuOpen: false }">
         <div class="mx-auto flex max-w-7xl items-center justify-between px-4 py-3 sm:px-6 lg:px-8">
             <div class="flex items-center gap-3">
-                <a href="{% url 'home' %}" class="flex items-center gap-2.5 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400">
+                <a href="{% url 'home' %}" hx-boost="true" class="flex items-center gap-2.5 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400">
                     <span class="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/30">
                         <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                             <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
@@ -129,10 +49,10 @@
 
             <!-- Desktop Navigation -->
             <nav class="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300" aria-label="Primary Navigation">
-                <a href="{% url 'home' %}" class="hover:text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded px-1.5 py-1">Grand Library</a>
+                <a href="{% url 'home' %}" hx-boost="true" class="hover:text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded px-1.5 py-1">Grand Library</a>
                 {% if user.is_authenticated %}
-                    <a href="{% url 'ux_metrics' %}" class="hover:text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded px-1.5 py-1">UX Metrics</a>
-                    <a href="{% url 'accounts:settings' %}" class="hover:text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded px-1.5 py-1">Backup &amp; Settings</a>
+                    <a href="{% url 'ux_metrics' %}" hx-boost="true" class="hover:text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded px-1.5 py-1">UX Metrics</a>
+                    <a href="{% url 'accounts:settings' %}" hx-boost="true" class="hover:text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded px-1.5 py-1">Backup &amp; Settings</a>
                     <span class="text-slate-500">|</span>
                     <span class="text-xs text-slate-400">Signed in as <strong class="text-slate-200">{{ user.username }}</strong></span>
                     <form method="post" action="{% url 'accounts:logout' %}" class="inline">
@@ -165,10 +85,10 @@
 
         <!-- Mobile Menu Panel -->
         <div x-show="mobileMenuOpen" x-cloak x-transition class="md:hidden border-t border-shelf-border bg-shelf-surface px-4 py-3 space-y-2">
-            <a href="{% url 'home' %}" class="block rounded-lg px-3 py-2 text-sm font-medium text-slate-200 hover:bg-shelf-elevated">Grand Library</a>
+            <a href="{% url 'home' %}" hx-boost="true" class="block rounded-lg px-3 py-2 text-sm font-medium text-slate-200 hover:bg-shelf-elevated">Grand Library</a>
             {% if user.is_authenticated %}
-                <a href="{% url 'ux_metrics' %}" class="block rounded-lg px-3 py-2 text-sm font-medium text-slate-200 hover:bg-shelf-elevated">UX Metrics</a>
-                <a href="{% url 'accounts:settings' %}" class="block rounded-lg px-3 py-2 text-sm font-medium text-slate-200 hover:bg-shelf-elevated">Backup &amp; Settings</a>
+                <a href="{% url 'ux_metrics' %}" hx-boost="true" class="block rounded-lg px-3 py-2 text-sm font-medium text-slate-200 hover:bg-shelf-elevated">UX Metrics</a>
+                <a href="{% url 'accounts:settings' %}" hx-boost="true" class="block rounded-lg px-3 py-2 text-sm font-medium text-slate-200 hover:bg-shelf-elevated">Backup &amp; Settings</a>
                 <div class="px-3 py-1 text-xs text-slate-400">Signed in as {{ user.username }}</div>
                 <form method="post" action="{% url 'accounts:logout' %}">
                     {% csrf_token %}
@@ -237,41 +157,51 @@
 
     <script>
         (function () {
-            const dialog = document.getElementById('omnishelf-modal');
-            const body = document.getElementById('modal-dialog-body');
-            if (!dialog || !body) return;
+            function bindDialogClose(dialog) {
+                if (!dialog || dialog.dataset.omnishelfBound === '1') return;
+                dialog.dataset.omnishelfBound = '1';
+                dialog.addEventListener('close', () => {
+                    dialog.returnValue = '';
+                    const body = document.getElementById('modal-dialog-body');
+                    if (body) body.replaceChildren();
+                });
 
-            document.body.addEventListener('htmx:afterSwap', (event) => {
+                // Modern Web Guidance fallback for browsers without native dialog closedby="any"
+                if (!('closedBy' in HTMLDialogElement.prototype)) {
+                    const outside = (e) => {
+                        const r = dialog.getBoundingClientRect();
+                        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+                    };
+                    let pressedOutside = false;
+                    dialog.addEventListener('pointerdown', (e) => { pressedOutside = outside(e); });
+                    dialog.addEventListener('pointerup', (e) => {
+                        if (pressedOutside && outside(e)) dialog.close();
+                    });
+                }
+            }
+
+            bindDialogClose(document.getElementById('omnishelf-modal'));
+
+            if (window.__omnishelfModalListenersBound) return;
+            window.__omnishelfModalListenersBound = true;
+
+            document.addEventListener('htmx:afterSwap', (event) => {
+                const dialog = document.getElementById('omnishelf-modal');
+                bindDialogClose(dialog);
                 if (event.detail.target && event.detail.target.id === 'modal-dialog-body') {
-                    if (!dialog.open && body.innerHTML.trim() !== '') {
+                    const body = document.getElementById('modal-dialog-body');
+                    if (dialog && body && !dialog.open && body.innerHTML.trim() !== '') {
                         dialog.showModal();
                     }
                 }
             });
 
-            document.body.addEventListener('closeModal', () => {
-                if (dialog.open) {
+            document.addEventListener('closeModal', () => {
+                const dialog = document.getElementById('omnishelf-modal');
+                if (dialog && dialog.open) {
                     dialog.close();
                 }
             });
-
-            dialog.addEventListener('close', () => {
-                dialog.returnValue = '';
-                body.replaceChildren();
-            });
-
-            // Modern Web Guidance fallback for browsers without native dialog closedby="any"
-            if (!('closedBy' in HTMLDialogElement.prototype)) {
-                const outside = (e) => {
-                    const r = dialog.getBoundingClientRect();
-                    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-                };
-                let pressedOutside = false;
-                dialog.addEventListener('pointerdown', (e) => { pressedOutside = outside(e); });
-                dialog.addEventListener('pointerup', (e) => {
-                    if (pressedOutside && outside(e)) dialog.close();
-                });
-            }
         })();
     </script>
     {% block extra_scripts %}{% endblock %}

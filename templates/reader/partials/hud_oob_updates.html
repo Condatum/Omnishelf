@@ -10,7 +10,7 @@
     {{ entry.source_domain }}
 </span>
 
-<span id="hud-history-count" hx-swap-oob="true">{{ snapshots|length }}</span>
+<span id="hud-history-count" hx-swap-oob="true">{{ snapshot_count|default:snapshots|length }}</span>
 
 <a id="external-tab-fallback-link"
    hx-swap-oob="true"

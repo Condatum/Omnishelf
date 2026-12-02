@@ -1,4 +1,5 @@
 from django.apps import apps
+from django.db import transaction
 from django.utils import timezone
 
 
@@ -40,10 +41,20 @@ def export_user_library_json(user) -> dict:
             })
 
     if LibraryEntry is not None:
-        for entry in LibraryEntry.objects.filter(user=user).prefetch_related('tags', 'snapshots'):
+        entries_qs = (
+            LibraryEntry.objects.filter(user=user)
+            .select_related('folder')
+            .prefetch_related('tags', 'snapshots')
+        )
+        for entry in entries_qs:
             snapshots_data = []
             if hasattr(entry, 'snapshots'):
-                for snap in entry.snapshots.all().order_by('created_at'):
+                # Sort prefetched snapshots in Python to avoid bypassing prefetch_related cache
+                ordered_snaps = sorted(
+                    entry.snapshots.all(),
+                    key=lambda s: s.created_at or timezone.now(),
+                )
+                for snap in ordered_snaps:
                     snapshots_data.append({
                         'uri': snap.uri,
                         'chapter_label': getattr(snap, 'chapter_label', ''),
@@ -59,7 +70,7 @@ def export_user_library_json(user) -> dict:
                 'chapter_label': entry.chapter_label,
                 'status': entry.status,
                 'folder_name': entry.folder.name if entry.folder else None,
-                'tag_names': list(entry.tags.values_list('name', flat=True)),
+                'tag_names': [tag.name for tag in entry.tags.all()],
                 'notes': entry.notes,
                 'last_read_at': entry.last_read_at.isoformat() if entry.last_read_at else None,
                 'snapshots': snapshots_data,
@@ -91,79 +102,95 @@ def import_user_library_json(user, payload: dict) -> dict:
     LibraryEntry = _get_model_if_exists('library', 'LibraryEntry')
     ReadingSnapshot = _get_model_if_exists('library', 'ReadingSnapshot')
 
-    folder_map = {}
-    if Folder is not None:
-        for item in payload.get('folders', []):
-            name = (item.get('name') or '').strip()
-            if not name:
-                continue
-            folder, created = Folder.objects.get_or_create(
-                user=user,
-                name=name,
-                defaults={
-                    'icon': item.get('icon', ''),
-                    'color_hex': item.get('color_hex', '#6366f1'),
-                    'sort_order': item.get('sort_order', 0),
-                },
+    with transaction.atomic():
+        folder_map = {}
+        if Folder is not None:
+            for item in payload.get('folders', []):
+                name = (item.get('name') or '').strip()
+                if not name:
+                    continue
+                folder, created = Folder.objects.get_or_create(
+                    user=user,
+                    name=name,
+                    defaults={
+                        'icon': item.get('icon', ''),
+                        'color_hex': item.get('color_hex', '#6366f1'),
+                        'sort_order': item.get('sort_order', 0),
+                    },
+                )
+                folder_map[name] = folder
+                if created:
+                    stats['folders_created'] += 1
+
+        tag_map = {}
+        if Tag is not None:
+            for item in payload.get('tags', []):
+                name = (item.get('name') or '').strip()
+                if not name:
+                    continue
+                tag, created = Tag.objects.get_or_create(
+                    user=user,
+                    name=name,
+                    defaults={'color_hex': item.get('color_hex', '#6366f1')},
+                )
+                tag_map[name] = tag
+                if created:
+                    stats['tags_created'] += 1
+
+        if LibraryEntry is not None:
+            existing_uris = set(
+                LibraryEntry.objects.filter(user=user).values_list('current_uri', flat=True)
             )
-            folder_map[name] = folder
-            if created:
-                stats['folders_created'] += 1
+            snapshots_to_create = []
+            for item in payload.get('entries', []):
+                current_uri = (item.get('current_uri') or '').strip()
+                custom_title = (item.get('custom_title') or '').strip()
+                if not current_uri or not custom_title:
+                    continue
 
-    tag_map = {}
-    if Tag is not None:
-        for item in payload.get('tags', []):
-            name = (item.get('name') or '').strip()
-            if not name:
-                continue
-            tag, created = Tag.objects.get_or_create(
-                user=user,
-                name=name,
-                defaults={'color_hex': item.get('color_hex', '#6366f1')},
-            )
-            tag_map[name] = tag
-            if created:
-                stats['tags_created'] += 1
+                if current_uri in existing_uris:
+                    stats['entries_skipped'] += 1
+                    continue
 
-    if LibraryEntry is not None:
-        for item in payload.get('entries', []):
-            current_uri = (item.get('current_uri') or '').strip()
-            custom_title = (item.get('custom_title') or '').strip()
-            if not current_uri or not custom_title:
-                continue
+                folder_obj = folder_map.get(item.get('folder_name'))
+                entry = LibraryEntry.objects.create(
+                    user=user,
+                    custom_title=custom_title,
+                    original_source_title=item.get('original_source_title', ''),
+                    custom_cover_url=item.get('custom_cover_url', ''),
+                    current_uri=current_uri,
+                    chapter_label=item.get('chapter_label', ''),
+                    status=item.get('status', 'ACTIVE'),
+                    folder=folder_obj,
+                    notes=item.get('notes', ''),
+                )
+                existing_uris.add(current_uri)
 
-            if LibraryEntry.objects.filter(user=user, current_uri=current_uri).exists():
-                stats['entries_skipped'] += 1
-                continue
+                entry_tags = [tag_map[n] for n in item.get('tag_names', []) if n in tag_map]
+                if entry_tags:
+                    entry.tags.add(*entry_tags)
 
-            folder_obj = folder_map.get(item.get('folder_name'))
-            entry = LibraryEntry.objects.create(
-                user=user,
-                custom_title=custom_title,
-                original_source_title=item.get('original_source_title', ''),
-                custom_cover_url=item.get('custom_cover_url', ''),
-                current_uri=current_uri,
-                chapter_label=item.get('chapter_label', ''),
-                status=item.get('status', 'ACTIVE'),
-                folder=folder_obj,
-                notes=item.get('notes', ''),
-            )
-            for tag_name in item.get('tag_names', []):
-                if tag_name in tag_map:
-                    entry.tags.add(tag_map[tag_name])
+                if ReadingSnapshot is not None:
+                    seen_snaps = set()
+                    for snap in item.get('snapshots', []):
+                        snap_uri = (snap.get('uri') or '').strip()
+                        snap_label = snap.get('chapter_label', '')
+                        snap_key = (snap_uri, snap_label)
+                        if snap_uri and snap_key not in seen_snaps:
+                            seen_snaps.add(snap_key)
+                            snapshots_to_create.append(
+                                ReadingSnapshot(
+                                    entry=entry,
+                                    uri=snap_uri,
+                                    chapter_label=snap_label,
+                                    notes=snap.get('notes', ''),
+                                )
+                            )
 
-            if ReadingSnapshot is not None:
-                for snap in item.get('snapshots', []):
-                    snap_uri = (snap.get('uri') or '').strip()
-                    if snap_uri:
-                        ReadingSnapshot.objects.get_or_create(
-                            entry=entry,
-                            uri=snap_uri,
-                            chapter_label=snap.get('chapter_label', ''),
-                            defaults={'notes': snap.get('notes', '')},
-                        )
+                stats['entries_created'] += 1
 
-            stats['entries_created'] += 1
+            if ReadingSnapshot is not None and snapshots_to_create:
+                ReadingSnapshot.objects.bulk_create(snapshots_to_create)
 
     return stats
 

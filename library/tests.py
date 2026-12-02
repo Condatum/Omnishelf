@@ -16,8 +16,10 @@ class BaseShellTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'OmniShelf')
         self.assertContains(response, 'color-scheme')
-        self.assertContains(response, 'htmx.org')
-        self.assertContains(response, 'alpinejs')
+        self.assertContains(response, 'css/app.css')
+        self.assertContains(response, 'js/htmx.min.js')
+        self.assertContains(response, 'js/alpine.min.js')
+        self.assertNotContains(response, 'cdn.tailwindcss.com')
 
 
 class TaxonomyModelTests(TestCase):
@@ -833,6 +835,71 @@ class EndToEndLifecycleIntegrationTests(TestCase):
         self.assertContains(reader, 'role="toolbar"')
         self.assertContains(reader, 'title="Accessible Serial')
         self.assertNotContains(reader, 'scrolling="no"')
+
+
+class PerformanceOptimizationTests(TestCase):
+    """Verify query budgets, pagination, hx-boost handling, caching, and N+1 prevention."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='perf_user', password='StrongPassword123!')
+        self.folder = Folder.objects.create(user=self.user, name='Fantasy')
+        self.tag = Tag.objects.create(user=self.user, name='LitRPG')
+        self.entries = []
+        for idx in range(28):
+            entry = LibraryEntry.objects.create(
+                user=self.user,
+                custom_title=f'Serial {idx:02d}',
+                current_uri=f'https://example.com/serial-{idx}/ch-1',
+                chapter_label='Ch. 1',
+                folder=self.folder if idx % 2 == 0 else None,
+            )
+            entry.tags.add(self.tag)
+            ReadingSnapshot.objects.create(
+                entry=entry,
+                uri=entry.current_uri,
+                chapter_label='Ch. 1',
+            )
+            self.entries.append(entry)
+        self.client.force_login(self.user)
+
+    def test_dashboard_query_budget_and_pagination(self):
+        # 1 user lookup + 2 sidebar (folders, tags) + 1 stats + 1 entries + 1 tags prefetch = 6 queries
+        with self.assertNumQueries(6):
+            response = self.client.get(reverse('library:dashboard'))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.context['entries']), 24)
+        self.assertTrue(response.context['has_next'])
+        self.assertFalse(response.context['has_previous'])
+
+        # Fast-path HTMX page_only=1 skips sidebar & stats: 1 user + 1 entries + 1 tags prefetch = 3 queries
+        with self.assertNumQueries(3):
+            page2 = self.client.get(
+                reverse('library:dashboard') + '?page=2&page_only=1',
+                HTTP_HX_REQUEST='true',
+            )
+        self.assertEqual(page2.status_code, 200)
+        self.assertEqual(len(page2.context['entries']), 4)
+        self.assertTrue(page2.context['has_previous'])
+        self.assertFalse(page2.context['has_next'])
+
+    def test_boosted_navigation_returns_full_page(self):
+        response = self.client.get(
+            reverse('library:dashboard'),
+            HTTP_HX_REQUEST='true',
+            HTTP_HX_BOOSTED='true',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '<!DOCTYPE html>')
+
+    def test_backup_export_has_constant_query_count(self):
+        from accounts.backup import export_user_library_json
+
+        # 1 folders + 1 tags + 1 entries(+folder) + 1 prefetch tags + 1 prefetch snapshots = 5 queries
+        with self.assertNumQueries(5):
+            payload = export_user_library_json(self.user)
+        self.assertEqual(len(payload['entries']), 28)
+        self.assertEqual(payload['entries'][0]['tag_names'], ['LitRPG'])
+
 
 
 
