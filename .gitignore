@@ -14,9 +14,10 @@ media/
 staticfiles/
 .env
 
-# Node
+# Node & Vercel
 node_modules/
 npm-debug.log*
+.vercel/
 
 # IDE & OS
 .vscode/
