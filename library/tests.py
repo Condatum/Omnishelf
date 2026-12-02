@@ -225,13 +225,20 @@ class LibraryEntryCrudModalTests(TestCase):
         )
         self.client.force_login(self.user_a)
 
+        get_update_resp = self.client.get(
+            reverse('library:entry_update', kwargs={'pk': entry.pk}),
+            HTTP_HX_REQUEST='true',
+        )
+        self.assertEqual(get_update_resp.status_code, 200)
+        self.assertNotContains(get_update_resp, 'Chapter / Progress Label')
+        self.assertNotContains(get_update_resp, 'name="chapter_label"')
+
         update_resp = self.client.post(
             reverse('library:entry_update', kwargs={'pk': entry.pk}),
             {
                 'custom_title': 'Clean Custom Alias',
                 'original_source_title': 'Generic Blog Post #1',
                 'current_uri': 'https://example.com/ch-2',
-                'chapter_label': 'Ch. 2',
                 'status': ReadingStatus.ACTIVE,
                 'custom_cover_url': 'https://example.com/custom-art.jpg',
                 'notes': 'Updated context note',
@@ -241,6 +248,7 @@ class LibraryEntryCrudModalTests(TestCase):
         self.assertEqual(update_resp.status_code, 200)
         entry.refresh_from_db()
         self.assertEqual(entry.custom_title, 'Clean Custom Alias')
+        self.assertEqual(entry.chapter_label, 'Ch. 1')
         self.assertEqual(entry.cover_src, 'https://example.com/custom-art.jpg')
 
         delete_resp = self.client.post(

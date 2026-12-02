@@ -91,9 +91,11 @@ class LibraryEntryForm(forms.ModelForm):
             }),
         }
 
-    def __init__(self, *args, user=None, **kwargs):
+    def __init__(self, *args, user=None, include_chapter_label=True, **kwargs):
         super().__init__(*args, **kwargs)
         self.user = user
+        if not include_chapter_label:
+            self.fields.pop('chapter_label', None)
         if user is not None:
             self.fields['folder'].queryset = Folder.objects.filter(user=user)
             self.fields['tags'].queryset = Tag.objects.filter(user=user)
