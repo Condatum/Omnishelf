@@ -1,8 +1,44 @@
+import re
+from urllib.parse import urlparse
+
 from django.apps import apps
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 
 BACKUP_SCHEMA_VERSION = 'omnishelf_backup_v1'
+_HEX_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
+
+
+def _is_safe_http_url(value: str) -> bool:
+    """Return True only for absolute http(s) URLs with a non-empty network location."""
+    if not isinstance(value, str):
+        return False
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 2000:
+        return False
+    parsed = urlparse(cleaned)
+    return parsed.scheme in ('http', 'https') and bool(parsed.netloc)
+
+
+def _sanitize_hex_color(value: str, default: str = '#6366f1') -> str:
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if _HEX_COLOR_RE.match(cleaned):
+            return cleaned
+    return default
+
+
+def _parse_aware_datetime(value):
+    """Parse an ISO-8601 datetime string into a timezone-aware datetime, or None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    dt = parse_datetime(value.strip())
+    if dt is None:
+        return None
+    if timezone.is_naive(dt):
+        dt = timezone.make_aware(dt, timezone.get_current_timezone())
+    return dt
 
 
 def _get_model_if_exists(app_label: str, model_name: str):
@@ -84,26 +120,50 @@ def import_user_library_json(user, payload: dict) -> dict:
     if not isinstance(payload, dict) or payload.get('schema_version') != BACKUP_SCHEMA_VERSION:
         raise ValueError('Unsupported or invalid OmniShelf backup JSON format.')
 
-    stats = {'folders_created': 0, 'tags_created': 0, 'entries_created': 0, 'entries_skipped': 0}
+    folders_payload = payload.get('folders', [])
+    tags_payload = payload.get('tags', [])
+    entries_payload = payload.get('entries', [])
+    if not all(isinstance(section, list) for section in (folders_payload, tags_payload, entries_payload)):
+        raise ValueError('Backup sections (folders, tags, entries) must be lists.')
+
+    stats = {
+        'folders_created': 0,
+        'tags_created': 0,
+        'entries_created': 0,
+        'entries_skipped': 0,
+        'entries_invalid': 0,
+    }
 
     Folder = _get_model_if_exists('library', 'Folder')
     Tag = _get_model_if_exists('library', 'Tag')
     LibraryEntry = _get_model_if_exists('library', 'LibraryEntry')
     ReadingSnapshot = _get_model_if_exists('library', 'ReadingSnapshot')
 
+    valid_statuses = set()
+    if LibraryEntry is not None:
+        status_field = LibraryEntry._meta.get_field('status')
+        valid_statuses = {choice[0] for choice in status_field.choices}
+
     folder_map = {}
     if Folder is not None:
-        for item in payload.get('folders', []):
-            name = (item.get('name') or '').strip()
+        for item in folders_payload:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get('name') or '').strip()[:80]
             if not name:
                 continue
+            raw_sort = item.get('sort_order', 0)
+            try:
+                sort_order = max(0, int(raw_sort))
+            except (TypeError, ValueError):
+                sort_order = 0
             folder, created = Folder.objects.get_or_create(
                 user=user,
                 name=name,
                 defaults={
-                    'icon': item.get('icon', ''),
-                    'color_hex': item.get('color_hex', '#6366f1'),
-                    'sort_order': item.get('sort_order', 0),
+                    'icon': str(item.get('icon') or '')[:32],
+                    'color_hex': _sanitize_hex_color(item.get('color_hex', '')),
+                    'sort_order': sort_order,
                 },
             )
             folder_map[name] = folder
@@ -112,56 +172,88 @@ def import_user_library_json(user, payload: dict) -> dict:
 
     tag_map = {}
     if Tag is not None:
-        for item in payload.get('tags', []):
-            name = (item.get('name') or '').strip()
+        for item in tags_payload:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get('name') or '').strip()[:50]
             if not name:
                 continue
             tag, created = Tag.objects.get_or_create(
                 user=user,
                 name=name,
-                defaults={'color_hex': item.get('color_hex', '#6366f1')},
+                defaults={'color_hex': _sanitize_hex_color(item.get('color_hex', ''))},
             )
             tag_map[name] = tag
             if created:
                 stats['tags_created'] += 1
 
     if LibraryEntry is not None:
-        for item in payload.get('entries', []):
-            current_uri = (item.get('current_uri') or '').strip()
-            custom_title = (item.get('custom_title') or '').strip()
-            if not current_uri or not custom_title:
+        for item in entries_payload:
+            if not isinstance(item, dict):
+                stats['entries_invalid'] += 1
+                continue
+            current_uri = str(item.get('current_uri') or '').strip()
+            custom_title = str(item.get('custom_title') or '').strip()[:255]
+            if not custom_title or not _is_safe_http_url(current_uri):
+                stats['entries_invalid'] += 1
                 continue
 
             if LibraryEntry.objects.filter(user=user, current_uri=current_uri).exists():
                 stats['entries_skipped'] += 1
                 continue
 
+            raw_cover_url = str(item.get('custom_cover_url') or '').strip()
+            safe_cover_url = raw_cover_url if _is_safe_http_url(raw_cover_url) else ''
+
+            raw_status = str(item.get('status') or 'ACTIVE').strip().upper()
+            safe_status = raw_status if (not valid_statuses or raw_status in valid_statuses) else 'ACTIVE'
+
+            restored_last_read = _parse_aware_datetime(item.get('last_read_at'))
+
             folder_obj = folder_map.get(item.get('folder_name'))
-            entry = LibraryEntry.objects.create(
-                user=user,
-                custom_title=custom_title,
-                original_source_title=item.get('original_source_title', ''),
-                custom_cover_url=item.get('custom_cover_url', ''),
-                current_uri=current_uri,
-                chapter_label=item.get('chapter_label', ''),
-                status=item.get('status', 'ACTIVE'),
-                folder=folder_obj,
-                notes=item.get('notes', ''),
-            )
-            for tag_name in item.get('tag_names', []):
-                if tag_name in tag_map:
-                    entry.tags.add(tag_map[tag_name])
+            create_kwargs = {
+                'user': user,
+                'custom_title': custom_title,
+                'original_source_title': str(item.get('original_source_title') or '')[:255],
+                'custom_cover_url': safe_cover_url,
+                'current_uri': current_uri,
+                'chapter_label': str(item.get('chapter_label') or '')[:120],
+                'status': safe_status,
+                'folder': folder_obj,
+                'notes': str(item.get('notes') or ''),
+            }
+            if restored_last_read is not None:
+                create_kwargs['last_read_at'] = restored_last_read
+
+            entry = LibraryEntry.objects.create(**create_kwargs)
+
+            tag_names = item.get('tag_names', [])
+            if isinstance(tag_names, list):
+                for tag_name in tag_names:
+                    if tag_name in tag_map:
+                        entry.tags.add(tag_map[tag_name])
 
             if ReadingSnapshot is not None:
-                for snap in item.get('snapshots', []):
-                    snap_uri = (snap.get('uri') or '').strip()
-                    if snap_uri:
-                        ReadingSnapshot.objects.get_or_create(
+                snapshots = item.get('snapshots', [])
+                if isinstance(snapshots, list):
+                    for snap in snapshots:
+                        if not isinstance(snap, dict):
+                            continue
+                        snap_uri = str(snap.get('uri') or '').strip()
+                        if not _is_safe_http_url(snap_uri):
+                            continue
+                        snap_obj, snap_created = ReadingSnapshot.objects.get_or_create(
                             entry=entry,
                             uri=snap_uri,
-                            chapter_label=snap.get('chapter_label', ''),
-                            defaults={'notes': snap.get('notes', '')},
+                            chapter_label=str(snap.get('chapter_label') or '')[:120],
+                            defaults={'notes': str(snap.get('notes') or '')},
                         )
+                        if snap_created:
+                            restored_snap_dt = _parse_aware_datetime(snap.get('created_at'))
+                            if restored_snap_dt is not None:
+                                ReadingSnapshot.objects.filter(pk=snap_obj.pk).update(
+                                    created_at=restored_snap_dt
+                                )
 
             stats['entries_created'] += 1
 
