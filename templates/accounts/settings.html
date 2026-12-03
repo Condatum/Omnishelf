@@ -52,6 +52,59 @@
             </form>
         </div>
     </div>
+
+    <!-- Account Security: Change Password -->
+    <div class="mt-6 rounded-2xl border border-shelf-border bg-shelf-surface p-6 shadow-xl">
+        <h2 class="text-lg font-semibold text-white">Change Password</h2>
+        <p class="mt-1.5 text-sm text-slate-400">
+            Update your account password without signing out of your active session.
+        </p>
+
+        {% if password_form.non_field_errors %}
+            <div role="alert" class="mt-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+                {% for error in password_form.non_field_errors %}
+                    <p>{{ error }}</p>
+                {% endfor %}
+            </div>
+        {% endif %}
+
+        <form method="post" action="{% url 'accounts:password_change' %}" class="mt-5 grid gap-4 md:grid-cols-3">
+            {% csrf_token %}
+            <div>
+                <label for="{{ password_form.old_password.id_for_label }}" class="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400">
+                    Current Password
+                </label>
+                {{ password_form.old_password }}
+                {% if password_form.old_password.errors %}
+                    <p class="mt-1.5 text-xs text-rose-400" role="alert">{{ password_form.old_password.errors.0 }}</p>
+                {% endif %}
+            </div>
+            <div>
+                <label for="{{ password_form.new_password1.id_for_label }}" class="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400">
+                    New Password
+                </label>
+                {{ password_form.new_password1 }}
+                {% if password_form.new_password1.errors %}
+                    <p class="mt-1.5 text-xs text-rose-400" role="alert">{{ password_form.new_password1.errors.0 }}</p>
+                {% endif %}
+            </div>
+            <div>
+                <label for="{{ password_form.new_password2.id_for_label }}" class="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400">
+                    Confirm New Password
+                </label>
+                {{ password_form.new_password2 }}
+                {% if password_form.new_password2.errors %}
+                    <p class="mt-1.5 text-xs text-rose-400" role="alert">{{ password_form.new_password2.errors.0 }}</p>
+                {% endif %}
+            </div>
+            <div class="md:col-span-3">
+                <button type="submit"
+                        class="inline-flex items-center rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400">
+                    Update Password
+                </button>
+            </div>
+        </form>
+    </div>
 </section>
 {% endblock %}
 
