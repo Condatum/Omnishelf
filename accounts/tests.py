@@ -1,12 +1,17 @@
 import json
 import uuid
+from datetime import datetime, timezone as dt_timezone
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from .backup import BACKUP_SCHEMA_VERSION
+from library.forms import LibraryEntryForm
+from library.models import Folder, LibraryEntry, ReadingSnapshot, ReadingStatus
+
+from .backup import BACKUP_SCHEMA_VERSION, import_user_library_json
+from .views import MAX_BACKUP_FILE_BYTES
 
 User = get_user_model()
 
@@ -71,6 +76,62 @@ class CustomUserAuthTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertIn(reverse('accounts:login'), response.url)
 
+    def test_login_blocks_external_open_redirect(self):
+        User.objects.create_user(
+            username='safe_user',
+            email='safe@example.com',
+            password='StrongPassword123!',
+        )
+        response = self.client.post(
+            f"{reverse('accounts:login')}?next=https://evil.example.com/phish",
+            {'username': 'safe_user', 'password': 'StrongPassword123!'},
+        )
+        self.assertRedirects(response, reverse('home'))
+
+    def test_login_allows_relative_next_redirect(self):
+        User.objects.create_user(
+            username='rel_user',
+            email='rel@example.com',
+            password='StrongPassword123!',
+        )
+        target = reverse('accounts:settings')
+        response = self.client.post(
+            f"{reverse('accounts:login')}?next={target}",
+            {'username': 'rel_user', 'password': 'StrongPassword123!'},
+        )
+        self.assertRedirects(response, target)
+
+    def test_password_change_updates_password_and_preserves_session(self):
+        user = User.objects.create_user(
+            username='pw_user',
+            email='pw@example.com',
+            password='OldStrongPassword123!',
+        )
+        self.client.force_login(user)
+
+        bad_resp = self.client.post(
+            reverse('accounts:password_change'),
+            {
+                'old_password': 'WrongPassword123!',
+                'new_password1': 'NewStrongPassword456!',
+                'new_password2': 'NewStrongPassword456!',
+            },
+        )
+        self.assertEqual(bad_resp.status_code, 400)
+
+        ok_resp = self.client.post(
+            reverse('accounts:password_change'),
+            {
+                'old_password': 'OldStrongPassword123!',
+                'new_password1': 'NewStrongPassword456!',
+                'new_password2': 'NewStrongPassword456!',
+            },
+        )
+        self.assertRedirects(ok_resp, reverse('accounts:settings'))
+        user.refresh_from_db()
+        self.assertTrue(user.check_password('NewStrongPassword456!'))
+        self.assertIn('_auth_user_id', self.client.session)
+
 
 class DataSovereigntyBackupTests(TestCase):
     """Verify JSON library export and import endpoints."""
@@ -125,3 +186,74 @@ class DataSovereigntyBackupTests(TestCase):
         )
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, 'Import failed:')
+
+    def test_import_rejects_unsafe_uris_sanitizes_fields_and_restores_timestamps(self):
+        saved_last_read = datetime(2025, 6, 15, 12, 30, 0, tzinfo=dt_timezone.utc)
+        saved_snap_dt = datetime(2025, 6, 10, 8, 0, 0, tzinfo=dt_timezone.utc)
+        payload = {
+            'schema_version': BACKUP_SCHEMA_VERSION,
+            'folders': [{'name': 'Sci-Fi', 'color_hex': 'not-a-hex'}],
+            'tags': [{'name': 'Space', 'color_hex': '#10b981'}],
+            'entries': [
+                {
+                    'custom_title': 'XSS Attempt',
+                    'current_uri': 'javascript:alert(1)',
+                },
+                {
+                    'custom_title': 'Valid Story',
+                    'current_uri': 'https://example.com/ch-10',
+                    'custom_cover_url': 'javascript:alert(2)',
+                    'status': 'BOGUS_STATUS',
+                    'folder_name': 'Sci-Fi',
+                    'tag_names': ['Space'],
+                    'last_read_at': saved_last_read.isoformat(),
+                    'snapshots': [
+                        {'uri': 'javascript:alert(3)', 'chapter_label': 'Bad'},
+                        {
+                            'uri': 'https://example.com/ch-9',
+                            'chapter_label': 'Ch. 9',
+                            'created_at': saved_snap_dt.isoformat(),
+                        },
+                    ],
+                },
+            ],
+        }
+
+        stats = import_user_library_json(self.user, payload)
+        self.assertEqual(stats['entries_created'], 1)
+        self.assertEqual(stats['entries_invalid'], 1)
+
+        folder = Folder.objects.get(user=self.user, name='Sci-Fi')
+        self.assertEqual(folder.color_hex, '#6366f1')
+
+        entry = LibraryEntry.objects.get(user=self.user, custom_title='Valid Story')
+        self.assertEqual(entry.custom_cover_url, '')
+        self.assertEqual(entry.status, ReadingStatus.ACTIVE)
+        self.assertEqual(entry.last_read_at, saved_last_read)
+
+        snaps = list(ReadingSnapshot.objects.filter(entry=entry))
+        self.assertEqual(len(snaps), 1)
+        self.assertEqual(snaps[0].uri, 'https://example.com/ch-9')
+        self.assertEqual(snaps[0].created_at, saved_snap_dt)
+
+    def test_import_rejects_oversized_file(self):
+        self.client.force_login(self.user)
+        oversized = SimpleUploadedFile(
+            'huge.json',
+            b'a' * (MAX_BACKUP_FILE_BYTES + 10),
+            content_type='application/json',
+        )
+        resp = self.client.post(
+            reverse('accounts:import_library'),
+            {'backup_file': oversized},
+            follow=True,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'exceeds the 5 MB limit')
+
+    @override_settings(ALLOW_LOCAL_MEDIA_UPLOADS=False)
+    def test_entry_form_hides_local_cover_upload_on_serverless(self):
+        form = LibraryEntryForm(user=self.user)
+        self.assertNotIn('custom_cover_image', form.fields)
+        self.assertNotIn('clear_cover_image', form.fields)
+        self.assertIn('custom_cover_url', form.fields)
