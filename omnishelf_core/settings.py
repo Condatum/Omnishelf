@@ -13,6 +13,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 from pathlib import Path
 import os
 import dj_database_url
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -24,13 +25,6 @@ load_dotenv(BASE_DIR / '.env')
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = (
-    os.environ.get('DJANGO_SECRET_KEY')
-    or os.environ.get('SECRET_KEY')
-    or 'django-insecure-(isr79+*y%%bnobz*k288@wz!96$2r!ine=+d%s93d_erso(x-'
-)
-
 # SECURITY WARNING: don't run with debug turned on in production!
 _default_debug = 'False' if os.environ.get('VERCEL') else 'True'
 DEBUG = os.environ.get('DJANGO_DEBUG', os.environ.get('DEBUG', _default_debug)).lower() in (
@@ -38,6 +32,17 @@ DEBUG = os.environ.get('DJANGO_DEBUG', os.environ.get('DEBUG', _default_debug)).
     'true',
     'yes',
 )
+
+# SECURITY WARNING: keep the secret key used in production secret!
+_env_secret_key = os.environ.get('DJANGO_SECRET_KEY') or os.environ.get('SECRET_KEY')
+if _env_secret_key:
+    SECRET_KEY = _env_secret_key
+elif DEBUG:
+    SECRET_KEY = 'django-insecure-(isr79+*y%%bnobz*k288@wz!96$2r!ine=+d%s93d_erso(x-'
+else:
+    raise ImproperlyConfigured(
+        'DJANGO_SECRET_KEY (or SECRET_KEY) environment variable must be set when DEBUG is False.'
+    )
 
 ALLOWED_HOSTS = [
     h.strip()
@@ -198,6 +203,7 @@ STORAGES = {
 
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
+ALLOW_LOCAL_MEDIA_UPLOADS = not bool(os.environ.get('VERCEL'))
 
 if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')

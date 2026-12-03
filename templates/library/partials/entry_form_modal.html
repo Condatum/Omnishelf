@@ -121,25 +121,27 @@
     <fieldset class="space-y-3 rounded-xl border border-shelf-border bg-shelf-bg/50 p-4">
         <legend class="px-1 text-xs font-semibold uppercase tracking-wider text-slate-300">Custom Cover Art Override</legend>
 
-        <div>
-            <label for="{{ form.custom_cover_image.id_for_label }}" class="mb-1.5 block text-xs font-medium text-slate-400">
-                Upload Custom Cover Image
-            </label>
-            {{ form.custom_cover_image }}
-            {% if form.instance.custom_cover_image %}
-                <div class="mt-2 flex items-center gap-2 text-xs text-slate-400">
-                    {{ form.clear_cover_image }}
-                    <label for="{{ form.clear_cover_image.id_for_label }}">Remove current uploaded cover</label>
-                </div>
-            {% endif %}
-            {% if form.custom_cover_image.errors %}
-                <p class="mt-1 text-xs text-rose-300" role="alert">{{ form.custom_cover_image.errors.0 }}</p>
-            {% endif %}
-        </div>
+        {% if form.custom_cover_image %}
+            <div>
+                <label for="{{ form.custom_cover_image.id_for_label }}" class="mb-1.5 block text-xs font-medium text-slate-400">
+                    Upload Custom Cover Image
+                </label>
+                {{ form.custom_cover_image }}
+                {% if form.instance.custom_cover_image %}
+                    <div class="mt-2 flex items-center gap-2 text-xs text-slate-400">
+                        {{ form.clear_cover_image }}
+                        <label for="{{ form.clear_cover_image.id_for_label }}">Remove current uploaded cover</label>
+                    </div>
+                {% endif %}
+                {% if form.custom_cover_image.errors %}
+                    <p class="mt-1 text-xs text-rose-300" role="alert">{{ form.custom_cover_image.errors.0 }}</p>
+                {% endif %}
+            </div>
+        {% endif %}
 
         <div>
             <label for="{{ form.custom_cover_url.id_for_label }}" class="mb-1.5 block text-xs font-medium text-slate-400">
-                Or External High-Res Cover URL
+                {% if form.custom_cover_image %}Or External High-Res Cover URL{% else %}External High-Res Cover URL{% endif %}
             </label>
             {{ form.custom_cover_url }}
             {% if form.custom_cover_url.errors %}
