@@ -1,4 +1,5 @@
 from django import forms
+from django.conf import settings
 
 from .models import Folder, LibraryEntry, Tag
 
@@ -96,6 +97,9 @@ class LibraryEntryForm(forms.ModelForm):
         self.user = user
         if not include_chapter_label:
             self.fields.pop('chapter_label', None)
+        if not getattr(settings, 'ALLOW_LOCAL_MEDIA_UPLOADS', True):
+            self.fields.pop('custom_cover_image', None)
+            self.fields.pop('clear_cover_image', None)
         if user is not None:
             self.fields['folder'].queryset = Folder.objects.filter(user=user)
             self.fields['tags'].queryset = Tag.objects.filter(user=user)

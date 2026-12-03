@@ -1,5 +1,5 @@
 from django import forms
-from django.contrib.auth.forms import AuthenticationForm, UserCreationForm
+from django.contrib.auth.forms import AuthenticationForm, PasswordChangeForm, UserCreationForm
 
 from .models import CustomUser
 
@@ -71,6 +71,31 @@ class OmniShelfAuthenticationForm(AuthenticationForm):
             'class': INPUT_CLASSES,
             'placeholder': 'Enter your password',
             'autocomplete': 'current-password',
+            'required': 'required',
+        })
+
+
+class OmniShelfPasswordChangeForm(PasswordChangeForm):
+    """Styled password change form for Account Settings."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['old_password'].widget.attrs.update({
+            'class': INPUT_CLASSES,
+            'placeholder': 'Enter your current password',
+            'autocomplete': 'current-password',
+            'required': 'required',
+        })
+        self.fields['new_password1'].widget.attrs.update({
+            'class': INPUT_CLASSES,
+            'placeholder': 'Enter a new password',
+            'autocomplete': 'new-password',
+            'required': 'required',
+        })
+        self.fields['new_password2'].widget.attrs.update({
+            'class': INPUT_CLASSES,
+            'placeholder': 'Confirm your new password',
+            'autocomplete': 'new-password',
             'required': 'required',
         })
 
